@@ -10,6 +10,7 @@ if ENV.FocusX_AutoFarmGOD_Loaded then
     return
 end
 ENV.FocusX_AutoFarmGOD_Loaded = true
+ENV.FocusX_AutoFarmGOD_Version = 2 -- ใช้ให้เมนูเช็คว่าโหลดเวอร์ชันที่ปิดได้แล้ว
 
 local function enabled()
     return ENV.FocusX_AutoFarmGOD == true
