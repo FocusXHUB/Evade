@@ -1,0 +1,401 @@
+-- ============================================================
+-- 🚀 COMBINED SCRIPT: Ultimate Auto Ticket Farmer & Respawner (Fixed & Persistent)
+-- ============================================================
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+
+print("🔍 กำลังเริ่ม Script ระบบออโต้แบบสมบูรณ์ (รันครั้งเดียวจบ ทำงานตลอดเกม)...")
+
+-- ==========================================
+-- ⚙️ ตั้งค่าระบบฟาร์ม & หลบบอท
+-- ==========================================
+local MAX_TIMEOUT        = 1.5  -- (วินาที) เวลารอสูงสุดต่อ 1 จุด
+local SCAN_DELAY         = 1.0  -- (วินาที) พักก่อนค้นหา Ticket รอบใหม่
+local SAFE_HEIGHT        = 4000 -- (หน่วย) ความสูงที่ตัวละครจะลอยอยู่
+local BOT_WARNING_RADIUS = 30   -- (หน่วย) ระยะเริ่มเตือน
+local BOT_DANGER_RADIUS  = 15   -- (หน่วย) ระยะอันตราย (หนีทันที)
+local BOT_GRACE_TIME     = 1.5  -- (วินาที) รอก่อนหนี ถ้าอยู่โซนเตือน
+
+-- ==========================================
+-- ⚙️ ตั้งค่าระบบรีสปอน (Auto-Respawn)
+-- ==========================================
+local DELAY_BEFORE_RESPAWN = 0.5
+local RESPAWN_COOLDOWN     = 3
+
+local lastRespawnFire = 0
+local graceUntil = 0
+local isRespawning = false
+
+-- ==========================================
+-- 🛠️ ระบบจัดการ Safe Platform แบบอัตโนมัติ (ป้องกันหายเมื่อเปลี่ยนแมพ)
+-- ==========================================
+local safePlatform = nil
+
+local function getOrCreateSafePlatform()
+    if safePlatform and safePlatform.Parent == Workspace then
+        return safePlatform
+    end
+
+    -- สร้างใหม่ถ้ายังไม่มีหรือถูกลบไประหว่างเปลี่ยนรอบ
+    safePlatform = Instance.new("Part")
+    safePlatform.Name = "SafeZone_TokenFarmer_Persistent"
+    safePlatform.Size = Vector3.new(50, 2, 50)
+    safePlatform.Anchored = true
+    safePlatform.Transparency = 0.8
+    safePlatform.Color = Color3.fromRGB(0, 255, 0)
+    safePlatform.CanCollide = true
+    safePlatform.Parent = Workspace
+
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if root then
+        safePlatform.Position = Vector3.new(root.Position.X, SAFE_HEIGHT, root.Position.Z)
+    else
+        safePlatform.Position = Vector3.new(0, SAFE_HEIGHT, 0)
+    end
+
+    return safePlatform
+end
+
+local function getRootPart()
+    local character = player.Character
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart")
+end
+
+local function returnToSafeBlock()
+    local root = getRootPart()
+    local plat = getOrCreateSafePlatform()
+    if root and plat then
+        root.CFrame = plat.CFrame * CFrame.new(0, 4, 0)
+    end
+end
+
+-- ==========================================
+-- 🔍 Dynamic Service & Event Fetching (ป้องกันค่า Cache ค้าง)
+-- ==========================================
+local function getEvents()
+    local ok, events = pcall(function() return ReplicatedStorage:WaitForChild("Events", 2) end)
+    if ok and events then return events end
+    return nil
+end
+
+-- ✅ Path ใหม่: ReplicatedStorage.Remotes.Session.SetPlayerMode
+local function getSetPlayerMode()
+    local ok, remote = pcall(function()
+        return ReplicatedStorage:WaitForChild("Remotes", 2)
+            :WaitForChild("Session", 2)
+            :WaitForChild("SetPlayerMode", 2)
+    end)
+    if ok and remote then return remote end
+    return nil
+end
+
+-- ==========================================
+-- 🎮 ระบบเช็คสถานะเกม & Auto Join
+-- ==========================================
+local hasFiredJoin = false
+
+local function isInGame()
+    local inGame = false
+    pcall(function()
+        local pg = player:FindFirstChildOfClass("PlayerGui")
+        if pg then
+            local menuBtn = pg.Game.HUD.Mobile.Left.Mobile.MenuButton
+            if menuBtn and menuBtn.Visible then
+                inGame = true
+            end
+        end
+    end)
+    return inGame
+end
+
+-- Anti-AFK
+player.Idled:Connect(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- Auto Join Loop
+task.spawn(function()
+    while true do
+        pcall(function()
+            if not isInGame() then
+                if not hasFiredJoin then
+                    local remote = getSetPlayerMode()
+                    if remote then
+                        remote:FireServer(true)
+                        hasFiredJoin = true
+                    end
+                end
+            else
+                hasFiredJoin = false
+            end
+        end)
+        task.wait(1.5)
+    end
+end)
+
+-- ==========================================
+-- 🏃 ระบบหลบบอท (Bot Evasion)
+-- ==========================================
+local cachedNextbots = {}
+
+task.spawn(function()
+    while true do
+        pcall(function()
+            local bots = {}
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
+                    if not Players:GetPlayerFromCharacter(obj) then
+                        table.insert(bots, obj)
+                    end
+                end
+            end
+            cachedNextbots = bots
+        end)
+        task.wait(2)
+    end
+end)
+
+task.spawn(function()
+    local warningTimer = 0
+    while task.wait(0.05) do
+        pcall(function()
+            local root = getRootPart()
+            if not root or root.Position.Y > (SAFE_HEIGHT - 100) then
+                warningTimer = 0
+                return
+            end
+
+            local closestDist = math.huge
+            for _, bot in ipairs(cachedNextbots) do
+                if bot and bot.Parent then
+                    local botHrp = bot:FindFirstChild("HumanoidRootPart")
+                    if botHrp then
+                        local dist = (botHrp.Position - root.Position).Magnitude
+                        if dist < closestDist then
+                            closestDist = dist
+                        end
+                    end
+                end
+            end
+
+            if closestDist < BOT_DANGER_RADIUS then
+                warningTimer = 0
+                returnToSafeBlock()
+                task.wait(1)
+            elseif closestDist < BOT_WARNING_RADIUS then
+                warningTimer = warningTimer + 0.05
+                if warningTimer >= BOT_GRACE_TIME then
+                    warningTimer = 0
+                    returnToSafeBlock()
+                    task.wait(1)
+                end
+            else
+                warningTimer = 0
+            end
+        end)
+    end
+end)
+
+-- ==========================================
+-- 🪙 ระบบค้นหาและเก็บ Tickets
+-- ==========================================
+local function getValidPart(obj)
+    if obj:IsA("BasePart") then return obj end
+    local part = obj:FindFirstChild("Token1") or obj:FindFirstChildWhichIsA("BasePart", true)
+    if part and part:IsA("BasePart") then return part end
+    return nil
+end
+
+local function findAllTickets()
+    local tokens = {}
+    pcall(function()
+        local effectsFolder = Workspace:FindFirstChild("Effects")
+        local ticketsFolder = effectsFolder and effectsFolder:FindFirstChild("Tickets")
+
+        if ticketsFolder then
+            for _, obj in ipairs(ticketsFolder:GetDescendants()) do
+                local validPart = getValidPart(obj)
+                if validPart and not table.find(tokens, validPart) then
+                    table.insert(tokens, validPart)
+                end
+            end
+        end
+    end)
+    return tokens
+end
+
+local function collectTicket(part)
+    local root = getRootPart()
+    if not part or not root or not part.Parent then return end
+
+    root.CFrame = CFrame.new(part.Position + Vector3.new(0, 2, 0))
+
+    local timeWaited = 0
+    while part and part.Parent and timeWaited < MAX_TIMEOUT do
+        if root.Position.Y > (SAFE_HEIGHT - 100) then return end
+        task.wait(0.1)
+        timeWaited = timeWaited + 0.1
+    end
+
+    returnToSafeBlock()
+end
+
+-- ==========================================
+-- 🔄 ระบบ Auto-Respawn & Server Status
+-- ==========================================
+local function getServerState()
+    local ok, services = pcall(function() return ReplicatedStorage:WaitForChild("Services", 2) end)
+    if not ok or not services then return nil end
+    local ok2, dataFolder = pcall(function() return services:WaitForChild("Data", 2) end)
+    if not ok2 or not dataFolder then return nil end
+    local ok3, mod = pcall(function() return dataFolder:WaitForChild("ServerStateRegistryService", 2) end)
+    if not ok3 or not mod then return nil end
+    local ok4, svc = pcall(require, mod)
+    if ok4 and svc then return svc end
+    return nil
+end
+
+local function isInRound()
+    local svc = getServerState()
+    if svc and type(svc.Get) == "function" then
+        local okMap, mapLoading = pcall(function() return svc:Get("MapLoading") end)
+        if okMap and mapLoading == true then return false end
+
+        local okRound, roundStatus = pcall(function() return svc:Get("RoundStatus") end)
+        if okRound and roundStatus ~= nil and roundStatus ~= 2 then return false end
+    end
+    return true
+end
+
+local function fireRespawn()
+    local now = tick()
+    if now < graceUntil or (now - lastRespawnFire) < RESPAWN_COOLDOWN then return end
+
+    local remote = getSetPlayerMode()
+    if remote and isInRound() then
+        lastRespawnFire = now
+        graceUntil = now + 5
+        pcall(function()
+            remote:FireServer(true)
+        end)
+    end
+end
+
+local function isDownedByUI()
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+    if not pg then return false end
+
+    local respawnGui = pg:FindFirstChild("Respawn") or pg:FindFirstChild("GameUI")
+    if respawnGui then
+        local downed = respawnGui:FindFirstChild("Downed", true)
+        local death = respawnGui:FindFirstChild("Death", true)
+
+        if (downed and downed.Visible) or (death and death.Visible) then
+            return true
+        end
+    end
+    return false
+end
+
+local function checkAndRespawn()
+    if isRespawning then return end
+    if tick() < graceUntil then return end
+
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    local isHealthZero = hum and hum.Health <= 0
+    local isUI = isDownedByUI()
+
+    if isHealthZero or isUI then
+        isRespawning = true
+        task.delay(DELAY_BEFORE_RESPAWN, function()
+            fireRespawn()
+            isRespawning = false
+        end)
+    end
+end
+
+-- Listener สำหรับ Event UI ความตาย
+pcall(function()
+    local events = getEvents()
+    if events then
+        local guiEvt = events:FindFirstChild("GameUISetType")
+        if guiEvt then
+            guiEvt.OnClientEvent:Connect(function(...)
+                local args = { ... }
+                for _, v in ipairs(args) do
+                    if v == "Down" or v == "Die" then
+                        task.delay(DELAY_BEFORE_RESPAWN, fireRespawn)
+                    elseif v == "Revive" then
+                        graceUntil = 0
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+local function setupCharacter(char)
+    local hum = char:WaitForChild("Humanoid", 5)
+    if hum then
+        hum.HealthChanged:Connect(function(health)
+            if health <= 0 then
+                checkAndRespawn()
+            end
+        end)
+    end
+end
+
+if player.Character then
+    setupCharacter(player.Character)
+end
+player.CharacterAdded:Connect(setupCharacter)
+
+task.spawn(function()
+    while task.wait(0.3) do
+        checkAndRespawn()
+    end
+end)
+
+-- ==========================================
+-- 🔄 MAIN LOOP: Ticket Farmer (ทำงานต่อเนื่องยาวๆ)
+-- ==========================================
+task.spawn(function()
+    while true do
+        pcall(function()
+            -- เช็คและสร้าง Safe Platform เสมอ ป้องกันการถูกลบระหว่างเปลี่ยนแมพ
+            getOrCreateSafePlatform()
+
+            if isInGame() then
+                local tickets = findAllTickets()
+
+                if #tickets > 0 then
+                    for _, ticketPart in ipairs(tickets) do
+                        if ticketPart and ticketPart.Parent and ticketPart:IsDescendantOf(Workspace) then
+                            collectTicket(ticketPart)
+                        end
+                    end
+                else
+                    local root = getRootPart()
+                    if root and root.Position.Y < (SAFE_HEIGHT - 50) then
+                        returnToSafeBlock()
+                    end
+                end
+            end
+        end)
+
+        task.wait(SCAN_DELAY)
+    end
+end)
+
+print("🚀 Script ทำงานสมบูรณ์แบบเรียบร้อย! (รองรับการเปลี่ยนแมพและรอบเกมอัตโนมัติ)")
