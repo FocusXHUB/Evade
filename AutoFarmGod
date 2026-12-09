@@ -1,30 +1,38 @@
 -- ============================================================
--- 🚀 COMBINED SCRIPT: Ultimate Auto Ticket Farmer & Respawner (Fixed & Persistent)
+-- 🚀 AutoFarmGOD (AutoWin + Token) — เวอร์ชันมีสวิตช์เปิด/ปิด
+-- ควบคุมด้วย getgenv().FocusX_AutoFarmGOD  (true = ทำงาน, false = หยุด)
 -- ============================================================
+
+local ENV = (getgenv and getgenv()) or _G
+
+-- กันโหลดซ้ำ (เปิดปิดสวิตช์ไม่ต้องโหลดใหม่ แค่สลับค่า flag)
+if ENV.FocusX_AutoFarmGOD_Loaded then
+    return
+end
+ENV.FocusX_AutoFarmGOD_Loaded = true
+
+local function enabled()
+    return ENV.FocusX_AutoFarmGOD == true
+end
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-local RunService = game:GetService("RunService")
 local VirtualUser = game:GetService("VirtualUser")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 
-print("🔍 กำลังเริ่ม Script ระบบออโต้แบบสมบูรณ์ (รันครั้งเดียวจบ ทำงานตลอดเกม)...")
-
 -- ==========================================
 -- ⚙️ ตั้งค่าระบบฟาร์ม & หลบบอท
 -- ==========================================
-local MAX_TIMEOUT        = 1.5  -- (วินาที) เวลารอสูงสุดต่อ 1 จุด
-local SCAN_DELAY         = 1.0  -- (วินาที) พักก่อนค้นหา Ticket รอบใหม่
-local SAFE_HEIGHT        = 4000 -- (หน่วย) ความสูงที่ตัวละครจะลอยอยู่
-local BOT_WARNING_RADIUS = 30   -- (หน่วย) ระยะเริ่มเตือน
-local BOT_DANGER_RADIUS  = 15   -- (หน่วย) ระยะอันตราย (หนีทันที)
-local BOT_GRACE_TIME     = 1.5  -- (วินาที) รอก่อนหนี ถ้าอยู่โซนเตือน
+local MAX_TIMEOUT        = 1.5
+local SCAN_DELAY         = 1.0
+local SAFE_HEIGHT        = 4000
+local BOT_WARNING_RADIUS = 30
+local BOT_DANGER_RADIUS  = 15
+local BOT_GRACE_TIME     = 1.5
 
--- ==========================================
--- ⚙️ ตั้งค่าระบบรีสปอน (Auto-Respawn)
--- ==========================================
+-- ⚙️ ตั้งค่าระบบรีสปอน
 local DELAY_BEFORE_RESPAWN = 0.5
 local RESPAWN_COOLDOWN     = 3
 
@@ -33,16 +41,22 @@ local graceUntil = 0
 local isRespawning = false
 
 -- ==========================================
--- 🛠️ ระบบจัดการ Safe Platform แบบอัตโนมัติ (ป้องกันหายเมื่อเปลี่ยนแมพ)
+-- 🛠️ Safe Platform
 -- ==========================================
 local safePlatform = nil
+local savedCFrame = nil -- ตำแหน่งเดิมก่อนเริ่มฟาร์ม ใช้พากลับตอนปิด
+
+local function getRootPart()
+    local character = player.Character
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart")
+end
 
 local function getOrCreateSafePlatform()
     if safePlatform and safePlatform.Parent == Workspace then
         return safePlatform
     end
 
-    -- สร้างใหม่ถ้ายังไม่มีหรือถูกลบไประหว่างเปลี่ยนรอบ
     safePlatform = Instance.new("Part")
     safePlatform.Name = "SafeZone_TokenFarmer_Persistent"
     safePlatform.Size = Vector3.new(50, 2, 50)
@@ -52,8 +66,7 @@ local function getOrCreateSafePlatform()
     safePlatform.CanCollide = true
     safePlatform.Parent = Workspace
 
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local root = getRootPart()
     if root then
         safePlatform.Position = Vector3.new(root.Position.X, SAFE_HEIGHT, root.Position.Z)
     else
@@ -61,12 +74,6 @@ local function getOrCreateSafePlatform()
     end
 
     return safePlatform
-end
-
-local function getRootPart()
-    local character = player.Character
-    if not character then return nil end
-    return character:FindFirstChild("HumanoidRootPart")
 end
 
 local function returnToSafeBlock()
@@ -78,7 +85,7 @@ local function returnToSafeBlock()
 end
 
 -- ==========================================
--- 🔍 Dynamic Service & Event Fetching (ป้องกันค่า Cache ค้าง)
+-- 🔍 Remotes
 -- ==========================================
 local function getEvents()
     local ok, events = pcall(function() return ReplicatedStorage:WaitForChild("Events", 2) end)
@@ -86,7 +93,6 @@ local function getEvents()
     return nil
 end
 
--- ✅ Path ใหม่: ReplicatedStorage.Remotes.Session.SetPlayerMode
 local function getSetPlayerMode()
     local ok, remote = pcall(function()
         return ReplicatedStorage:WaitForChild("Remotes", 2)
@@ -98,7 +104,7 @@ local function getSetPlayerMode()
 end
 
 -- ==========================================
--- 🎮 ระบบเช็คสถานะเกม & Auto Join
+-- 🎮 เช็คสถานะเกม & Auto Join
 -- ==========================================
 local hasFiredJoin = false
 
@@ -116,16 +122,61 @@ local function isInGame()
     return inGame
 end
 
--- Anti-AFK
+-- Anti-AFK (ปล่อยทำงานตลอด ไม่มีผลเสีย)
 player.Idled:Connect(function()
     VirtualUser:CaptureController()
     VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- ==========================================
+-- 🔁 ตรวจจับการเปิด/ปิด: จำตำแหน่งเดิม / พากลับ + ลบแพลตฟอร์มตอนปิด
+-- ==========================================
+local wasEnabled = false
+
+local function onEnable()
+    local root = getRootPart()
+    if root and root.Position.Y < (SAFE_HEIGHT - 100) then
+        savedCFrame = root.CFrame
+    end
+end
+
+local function onDisable()
+    isRespawning = false
+    local root = getRootPart()
+    if root and root.Position.Y > (SAFE_HEIGHT - 100) and savedCFrame then
+        root.CFrame = savedCFrame
+    end
+    if safePlatform then
+        safePlatform:Destroy()
+        safePlatform = nil
+    end
+end
+
+local function syncState()
+    local now = enabled()
+    if now and not wasEnabled then
+        wasEnabled = true
+        onEnable()
+    elseif not now and wasEnabled then
+        wasEnabled = false
+        onDisable()
+    end
+end
+
+syncState() -- เช็คทันทีก่อนลูปอื่นเริ่ม เพื่อจำตำแหน่งเดิม
+ENV.FocusX_AutoFarmGOD_OnDisable = syncState
+
+task.spawn(function()
+    while task.wait(0.2) do
+        pcall(syncState)
+    end
 end)
 
 -- Auto Join Loop
 task.spawn(function()
     while true do
         pcall(function()
+            if not enabled() then return end
             if not isInGame() then
                 if not hasFiredJoin then
                     local remote = getSetPlayerMode()
@@ -143,13 +194,14 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 🏃 ระบบหลบบอท (Bot Evasion)
+-- 🏃 หลบบอท
 -- ==========================================
 local cachedNextbots = {}
 
 task.spawn(function()
     while true do
         pcall(function()
+            if not enabled() then return end
             local bots = {}
             for _, obj in ipairs(Workspace:GetDescendants()) do
                 if obj:IsA("Model") and obj:FindFirstChild("Humanoid") and obj:FindFirstChild("HumanoidRootPart") then
@@ -169,7 +221,7 @@ task.spawn(function()
     while task.wait(0.05) do
         pcall(function()
             local root = getRootPart()
-            if not root or root.Position.Y > (SAFE_HEIGHT - 100) then
+            if not enabled() or not root or root.Position.Y > (SAFE_HEIGHT - 100) then
                 warningTimer = 0
                 return
             end
@@ -206,7 +258,7 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 🪙 ระบบค้นหาและเก็บ Tickets
+-- 🪙 ค้นหาและเก็บ Tickets
 -- ==========================================
 local function getValidPart(obj)
     if obj:IsA("BasePart") then return obj end
@@ -241,16 +293,19 @@ local function collectTicket(part)
 
     local timeWaited = 0
     while part and part.Parent and timeWaited < MAX_TIMEOUT do
+        if not enabled() then return end
         if root.Position.Y > (SAFE_HEIGHT - 100) then return end
         task.wait(0.1)
         timeWaited = timeWaited + 0.1
     end
 
-    returnToSafeBlock()
+    if enabled() then
+        returnToSafeBlock()
+    end
 end
 
 -- ==========================================
--- 🔄 ระบบ Auto-Respawn & Server Status
+-- 🔄 Auto-Respawn & Server Status
 -- ==========================================
 local function getServerState()
     local ok, services = pcall(function() return ReplicatedStorage:WaitForChild("Services", 2) end)
@@ -277,6 +332,7 @@ local function isInRound()
 end
 
 local function fireRespawn()
+    if not enabled() then return end
     local now = tick()
     if now < graceUntil or (now - lastRespawnFire) < RESPAWN_COOLDOWN then return end
 
@@ -307,6 +363,7 @@ local function isDownedByUI()
 end
 
 local function checkAndRespawn()
+    if not enabled() then return end
     if isRespawning then return end
     if tick() < graceUntil then return end
 
@@ -325,13 +382,13 @@ local function checkAndRespawn()
     end
 end
 
--- Listener สำหรับ Event UI ความตาย
 pcall(function()
     local events = getEvents()
     if events then
         local guiEvt = events:FindFirstChild("GameUISetType")
         if guiEvt then
             guiEvt.OnClientEvent:Connect(function(...)
+                if not enabled() then return end
                 local args = { ... }
                 for _, v in ipairs(args) do
                     if v == "Down" or v == "Die" then
@@ -368,12 +425,13 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- 🔄 MAIN LOOP: Ticket Farmer (ทำงานต่อเนื่องยาวๆ)
+-- 🔄 MAIN LOOP: Ticket Farmer
 -- ==========================================
 task.spawn(function()
     while true do
         pcall(function()
-            -- เช็คและสร้าง Safe Platform เสมอ ป้องกันการถูกลบระหว่างเปลี่ยนแมพ
+            if not enabled() then return end
+
             getOrCreateSafePlatform()
 
             if isInGame() then
@@ -381,6 +439,7 @@ task.spawn(function()
 
                 if #tickets > 0 then
                     for _, ticketPart in ipairs(tickets) do
+                        if not enabled() then break end
                         if ticketPart and ticketPart.Parent and ticketPart:IsDescendantOf(Workspace) then
                             collectTicket(ticketPart)
                         end
@@ -398,4 +457,4 @@ task.spawn(function()
     end
 end)
 
-print("🚀 Script ทำงานสมบูรณ์แบบเรียบร้อย! (รองรับการเปลี่ยนแมพและรอบเกมอัตโนมัติ)")
+print("🚀 AutoFarmGOD พร้อมใช้งาน (ปิด/เปิดได้ผ่านสวิตช์)")
